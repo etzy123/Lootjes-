@@ -1,6 +1,6 @@
-// Lootjes (her)trekken. Iedereen heeft twee namen getrokken. Wie het nog weet
-// vult zijn twee namen in; wie het vergeten is krijgt automatisch twee namen
-// uit wat er over is, zodra iedereen zich gemeld heeft. Regels: nooit
+// Lootjes (her)trekken. Iedereen heeft twee namen getrokken. Iedereen vult in
+// welke namen hij nog weet (0, 1 of 2); zodra iedereen zich gemeld heeft vult
+// de app de ontbrekende lootjes aan uit wat er over is. Regels: nooit
 // jezelf, twee verschillende namen, iedereen wordt precies twee keer getrokken.
 const http = require('http');
 const crypto = require('crypto');
@@ -15,7 +15,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const FILE = path.join(DATA_DIR, 'lootjes.json');
 
 // ---------- opslag ----------
-// state.people[name] = { pin, salt, status: 'weet'|'vergeten', got: [a, b] }
+// state.people[name] = { pin, salt, known: [..0-2 namen], got: [a, b] (na trekking) }
 let state = { people: {}, drawn: false };
 try { state = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch {}
 function save() {
@@ -33,7 +33,7 @@ function pinOk(p, pin) {
 function counts(exclude) {
   const c = Object.fromEntries(NAMES.map(n => [n, 0]));
   for (const [who, p] of Object.entries(state.people))
-    if (who !== exclude && p.status === 'weet') p.got.forEach(g => c[g]++);
+    if (who !== exclude) p.known.forEach(g => c[g]++);
   return c;
 }
 
@@ -43,25 +43,26 @@ function shuffle(a) {
   return a;
 }
 function drawForgotten() {
-  const forgot = shuffle(NAMES.filter(n => state.people[n]?.status === 'vergeten'));
+  const todo = shuffle(NAMES.filter(n => state.people[n].known.length < 2));
   const cap = counts();
   for (const n of NAMES) cap[n] = 2 - cap[n];
   const result = {};
   // Backtracking in willekeurige volgorde: vindt een geldige verdeling als die bestaat.
   function go(i) {
-    if (i === forgot.length) return true;
-    const me = forgot[i];
-    const opts = shuffle(NAMES.filter(n => n !== me && cap[n] > 0));
-    for (let a = 0; a < opts.length; a++) for (let b = a + 1; b < opts.length; b++) {
-      const x = opts[a], y = opts[b];
-      cap[x]--; cap[y]--; result[me] = [x, y];
+    if (i === todo.length) return true;
+    const me = todo[i], known = state.people[me].known;
+    const opts = shuffle(NAMES.filter(n => n !== me && !known.includes(n) && cap[n] > 0));
+    const picks = known.length === 1 ? opts.map(x => [x])
+      : opts.flatMap((x, a) => opts.slice(a + 1).map(y => [x, y]));
+    for (const pick of picks) {
+      pick.forEach(x => cap[x]--); result[me] = pick;
       if (go(i + 1)) return true;
-      cap[x]++; cap[y]++;
+      pick.forEach(x => cap[x]++);
     }
     return false;
   }
   if (!go(0)) return false;
-  for (const n of forgot) state.people[n].got = result[n];
+  for (const n of NAMES) state.people[n].got = [...state.people[n].known, ...(result[n] || [])];
   return true;
 }
 let drawError = '';
@@ -98,27 +99,27 @@ function home() {
   const rows = NAMES.map(n => {
     const p = state.people[n];
     const tag = !p ? '<span class="tag">nog niet gemeld</span>'
-      : p.status === 'weet' ? '<span class="tag ok">✓ ingevuld</span>'
-      : state.drawn ? '<span class="tag ok">✓ opnieuw getrokken</span>' : '<span class="tag">🎲 wacht op trekking</span>';
+      : p.known.length === 2 ? '<span class="tag ok">✓ ingevuld</span>'
+      : state.drawn ? '<span class="tag ok">✓ aangevuld</span>' : '<span class="tag">🎲 wacht op trekking</span>';
     return `<li><a href="/p/${encodeURIComponent(n)}"><b>${esc(n)}</b>${tag}</a></li>`;
   }).join('');
   const status = state.drawn
-    ? '<p><b>De trekking is klaar.</b> Wie het vergeten was: klik op je naam en vul je pincode in.</p>'
-    : `<p>${done} van ${NAMES.length} gemeld. Zodra iedereen zich gemeld heeft, trekt de app voor de vergeters.</p>`;
+    ? '<p><b>De trekking is klaar.</b> Wie iets vergeten was: klik op je naam en vul je pincode in.</p>'
+    : `<p>${done} van ${NAMES.length} gemeld. Zodra iedereen zich gemeld heeft, vult de app de vergeten lootjes aan.</p>`;
   return page('Lootjes', `<div class="card"><h1>🎁 Lootjes</h1>
-<p>Klik op je naam. Weet je nog wie je had? Vul ze in. Vergeten? Dan trekt de app opnieuw voor je, uit de namen die over zijn.</p>
+<p>Klik op je naam en vul in wie je nog weet: twee, één of geen. Wat je vergeten bent, trekt de app opnieuw voor je uit de namen die over zijn.</p>
 ${status}${drawError ? `<p class="err">${esc(drawError)}</p>` : ''}<ul class="people">${rows}</ul></div>`);
 }
 
 function personForm(name, err = '', keep = {}) {
   const p = state.people[name];
-  const opts = sel => `<option value="">— kies —</option>` + NAMES.filter(n => n !== name)
+  const opts = sel => `<option value="">— weet ik niet meer —</option>` + NAMES.filter(n => n !== name)
     .map(n => `<option${n === sel ? ' selected' : ''}>${esc(n)}</option>`).join('');
   const e = err ? `<p class="err">${esc(err)}</p>` : '';
   const act = `/p/${encodeURIComponent(name)}`;
 
   if (p && !keep.edit) {
-    const what = state.drawn || p.status === 'weet' ? 'Vul je pincode in om je lootjes te zien' : 'Je wacht nog op de trekking. Vul je pincode in om je invoer te bekijken of te wijzigen';
+    const what = state.drawn ? 'Vul je pincode in om je lootjes te zien' : 'Vul je pincode in om je invoer te bekijken of te wijzigen';
     return page(name, `<div class="card"><h1>Hoi ${esc(name)}</h1>${e}<p>${what}.</p>
 <form method="post" action="${act}"><input type="hidden" name="action" value="view">
 <input name="pin" type="password" inputmode="numeric" placeholder="Pincode" required autofocus><button>Bekijk</button></form>
@@ -130,12 +131,11 @@ function personForm(name, err = '', keep = {}) {
     ? `<input type="hidden" name="pin" value="${esc(keep.pin)}">`
     : `<p><b>Kies een pincode</b> <span class="muted">(zodat alleen jij je lootjes kunt zien)</span></p>
 <input name="pin" type="password" inputmode="numeric" minlength="4" placeholder="Minstens 4 tekens" required value="${esc(keep.pin || '')}">`;
-  const st = keep.status || p?.status || 'weet';
   return page(name, `<div class="card"><h1>Hoi ${esc(name)}</h1>${e}
 <form method="post" action="${act}"><input type="hidden" name="action" value="save">
-<label class="choice"><input type="radio" name="status" value="weet" style="width:auto"${st === 'weet' ? ' checked' : ''}> <b>Ik weet het nog.</b> Ik had:
-<select name="a">${opts(keep.a ?? p?.got?.[0])}</select><select name="b">${opts(keep.b ?? p?.got?.[1])}</select></label>
-<label class="choice"><input type="radio" name="status" value="vergeten" style="width:auto"${st === 'vergeten' ? ' checked' : ''}> <b>Ik ben het vergeten.</b> Trek opnieuw voor mij.</label>
+<p>Wie had je getrokken? Weet je een naam niet meer, laat die dan op <i>"weet ik niet meer"</i> staan. Dan trekt de app er een nieuwe voor je.</p>
+<label>Lootje 1<select name="a">${opts(keep.a ?? p?.known?.[0])}</select></label>
+<label>Lootje 2<select name="b">${opts(keep.b ?? p?.known?.[1])}</select></label>
 ${pinField}<button>Opslaan</button></form></div>${back}`);
 }
 
@@ -143,18 +143,19 @@ function result(name, pin = '') {
   const p = state.people[name];
   const edit = state.drawn ? '' : `<form method="post" action="/p/${encodeURIComponent(name)}"><input type="hidden" name="action" value="view"><input type="hidden" name="edit" value="1">
 <input type="hidden" name="pin" value="${esc(pin)}"><button>Invoer wijzigen</button></form>`;
-  if (p.status === 'vergeten' && !state.drawn)
+  if (p.known.length < 2 && !state.drawn) {
+    const k = p.known.length ? `Je weet nog: <b>${esc(p.known[0])}</b>. Je ontbrekende lootje` : 'Je lootjes worden';
     return page(name, `<div class="card"><h1>Nog even geduld, ${esc(name)}</h1>
-<p>Je staat op "vergeten". Zodra iedereen zich gemeld heeft, worden je lootjes getrokken. Kom dan terug en vul je pincode opnieuw in.</p>
-${edit}</div>${back}`);
-  const label = p.status === 'weet' ? 'Je hebt ingevuld:' : 'Jouw nieuwe lootjes:';
+<p>${k} getrokken zodra iedereen zich gemeld heeft. Kom dan terug en vul je pincode opnieuw in.</p>${edit}</div>${back}`);
+  }
+  const names = (p.got || p.known).map(g => `${esc(g)}${p.known.includes(g) || p.known.length === 2 ? '' : ' <span class="tag ok">(nieuw)</span>'}`);
   return page(name, `<div class="card" style="text-align:center"><h1>Hoi ${esc(name)} 👋</h1>
 <button onclick="this.hidden=true;document.getElementById('r').hidden=false">Toon mijn lootjes</button>
-<div id="r" hidden><p>${label}</p><div class="names">${esc(p.got[0])}<br>&amp;<br>${esc(p.got[1])}</div></div>${edit}</div>${back}`);
+<div id="r" hidden><p>Jouw lootjes:</p><div class="names">${names[0]}<br>&amp;<br>${names[1]}</div></div>${edit}</div>${back}`);
 }
 
 function admin(code, msg = '') {
-  const rows = NAMES.map(n => `<li style="display:flex;justify-content:space-between;align-items:center;padding:6px 0">${esc(n)} <span class="tag">${state.people[n] ? state.people[n].status : '—'}</span>
+  const rows = NAMES.map(n => `<li style="display:flex;justify-content:space-between;align-items:center;padding:6px 0">${esc(n)} <span class="tag">${state.people[n] ? `weet er ${state.people[n].known.length}` : '—'}</span>
 <form method="post" action="/admin" style="margin:0"><input type="hidden" name="code" value="${esc(code)}"><input type="hidden" name="reset" value="${esc(n)}"><button style="padding:4px 10px;margin:0">Reset</button></form></li>`).join('');
   return page('Beheer', `<div class="card"><h1>Beheer</h1>${msg ? `<p>${esc(msg)}</p>` : ''}
 <p class="muted">Een reset wist iemands invoer en pincode. Na de trekking zet een reset de trekking terug: alle vergeters krijgen dan later nieuwe namen.</p>
@@ -176,7 +177,7 @@ function readBody(req, cb) {
 function undraw() {
   if (!state.drawn) return;
   state.drawn = false;
-  for (const p of Object.values(state.people)) if (p.status === 'vergeten') delete p.got;
+  for (const p of Object.values(state.people)) delete p.got;
 }
 
 http.createServer((req, res) => {
@@ -197,20 +198,19 @@ http.createServer((req, res) => {
       return send(res, 200, result(name, pin));
     }
     if (f.get('action') !== 'save' || state.drawn) return send(res, 400, personForm(name));
-    const status = f.get('status'), a = f.get('a') || '', b = f.get('b') || '';
-    const keep = { status, a, b, pin, edit: !!p };
+    const a = f.get('a') || '', b = f.get('b') || '';
+    const keep = { a, b, pin, edit: !!p };
     if (p && !pinOk(p, pin)) return send(res, 403, personForm(name, 'Verkeerde pincode.'));
     if (!p && pin.length < 4) return send(res, 400, personForm(name, 'Kies een pincode van minstens 4 tekens.', keep));
-    if (status === 'weet') {
-      if (!NAMES.includes(a) || !NAMES.includes(b)) return send(res, 400, personForm(name, 'Kies twee namen.', keep));
-      if (a === b) return send(res, 400, personForm(name, 'Kies twee verschillende namen.', keep));
-      if (a === name || b === name) return send(res, 400, personForm(name, 'Je kunt jezelf niet getrokken hebben.', keep));
-      const c = counts(name);
-      const full = [a, b].filter(x => c[x] >= 2);
-      if (full.length) return send(res, 400, personForm(name, `${full.join(' en ')} is al twee keer door anderen ingevuld. Klopt het wel? Overleg even met de groep.`, keep));
-    } else if (status !== 'vergeten') return send(res, 400, personForm(name, 'Kies een optie.', keep));
+    const known = [a, b].filter(Boolean);
+    if (known.some(x => !NAMES.includes(x))) return send(res, 400, personForm(name, 'Onbekende naam.', keep));
+    if (known.length === 2 && a === b) return send(res, 400, personForm(name, 'Kies twee verschillende namen.', keep));
+    if (known.includes(name)) return send(res, 400, personForm(name, 'Je kunt jezelf niet getrokken hebben.', keep));
+    const c = counts(name);
+    const full = known.filter(x => c[x] >= 2);
+    if (full.length) return send(res, 400, personForm(name, `${full.join(' en ')} is al twee keer door anderen ingevuld. Klopt het wel? Overleg even met de groep.`, keep));
     const salt = p?.salt || crypto.randomBytes(16).toString('hex');
-    state.people[name] = { salt, pin: p?.pin || hashPin(pin, salt), status, ...(status === 'weet' ? { got: [a, b] } : {}) };
+    state.people[name] = { salt, pin: p?.pin || hashPin(pin, salt), known };
     save();
     maybeDraw();
     send(res, 200, result(name, pin));
