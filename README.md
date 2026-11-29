@@ -7,7 +7,7 @@ zichzelf, krijgt niemand twee keer dezelfde naam, en wordt iedereen precies twee
 keer getrokken. Iedereen kiest een pincode, zodat alleen hij zijn eigen lootjes ziet.
 
 ## Railway
-- Service vanuit deze repo, **Root Directory** = `lootjes`
+- Nieuw project vanuit deze repo (geen Root Directory nodig)
 - **Volume** toevoegen, mount path `/data`
 - Variabelen:
   - `DATA_DIR=/data` (anders ben je de invoer kwijt bij een herstart)
